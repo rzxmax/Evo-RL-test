@@ -14,20 +14,21 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import logging
-from pprint import pformat
+from pathlib import Path
+from types import SimpleNamespace
 
+import numpy as np
 import torch
+from torch.utils.data import ConcatDataset
 
 from lerobot.configs.policies import PreTrainedConfig
 from lerobot.configs.train import TrainPipelineConfig
-from lerobot.datasets.lerobot_dataset import (
-    LeRobotDataset,
-    LeRobotDatasetMetadata,
-    MultiLeRobotDataset,
-)
+from lerobot.datasets.aggregate import validate_all_metadata
+from lerobot.datasets.compute_stats import aggregate_stats
+from lerobot.datasets.lerobot_dataset import LeRobotDataset, LeRobotDatasetMetadata
 from lerobot.datasets.streaming_dataset import StreamingLeRobotDataset
 from lerobot.datasets.transforms import ImageTransforms
-from lerobot.utils.constants import ACTION, OBS_PREFIX, REWARD
+from lerobot.utils.constants import ACTION, OBS_PREFIX, OBS_STATE, REWARD
 
 IMAGENET_STATS = {
     "mean": [[[0.485]], [[0.456]], [[0.406]]],  # (c,1,1)
@@ -68,23 +69,75 @@ def resolve_delta_timestamps(
     return delta_timestamps
 
 
-def make_dataset(cfg: TrainPipelineConfig) -> LeRobotDataset | MultiLeRobotDataset:
-    """Handles the logic of setting up delta timestamps and image transforms before creating a dataset.
+class LocalTrainingDataset(ConcatDataset):
+    """Read original episodes from each local dataset through one training dataset."""
 
-    Args:
-        cfg (TrainPipelineConfig): A TrainPipelineConfig config which contains a DatasetConfig and a PreTrainedConfig.
+    def __init__(self, datasets: list[LeRobotDataset]):
+        super().__init__(datasets)
+        first_meta = datasets[0].meta
+        stats = aggregate_stats([dataset.meta.stats for dataset in datasets])
+        # Compute pooled quantiles from numeric columns without decoding any video.
+        for key in (OBS_STATE, ACTION):
+            values = np.concatenate(
+                [np.stack(dataset.hf_dataset.with_format(None)[key]) for dataset in datasets]
+            )
+            for percentile, quantile in zip(
+                (1, 10, 50, 90, 99), np.percentile(values, (1, 10, 50, 90, 99), axis=0), strict=True
+            ):
+                stats[key][f"q{percentile:02d}"] = quantile
 
-    Raises:
-        NotImplementedError: The MultiLeRobotDataset is currently deactivated.
+        self.meta = SimpleNamespace(
+            features=first_meta.features,
+            camera_keys=first_meta.camera_keys,
+            stats=stats,
+        )
+        self.num_frames = len(self)
+        self.num_episodes = sum(dataset.num_episodes for dataset in datasets)
 
-    Returns:
-        LeRobotDataset | MultiLeRobotDataset
-    """
+
+def make_local_training_dataset(cfg: TrainPipelineConfig, image_transforms) -> LocalTrainingDataset:
+    dataset_cfg = cfg.dataset
+    if not dataset_cfg.roots or dataset_cfg.root is not None:
+        raise ValueError("Provide non-empty dataset.roots without dataset.root.")
+    if cfg.policy.type != "pi05" or cfg.use_rabc or dataset_cfg.streaming or dataset_cfg.episodes is not None:
+        raise ValueError("dataset.roots supports non-streaming PI05 training on full datasets without RA-BC.")
+
+    roots = [Path(root).resolve() for root in dataset_cfg.roots]
+    if len(set(roots)) != len(roots):
+        raise ValueError("dataset.roots must contain distinct paths.")
+    for root in roots:
+        if not (root / "meta" / "info.json").is_file():
+            raise FileNotFoundError(f"Missing local dataset metadata in {root}")
+
+    metadata = [
+        LeRobotDatasetMetadata(dataset_cfg.repo_id, root=root, revision=dataset_cfg.revision)
+        for root in roots
+    ]
+    validate_all_metadata(metadata)
+    datasets = [
+        LeRobotDataset(
+            dataset_cfg.repo_id,
+            root=meta.root,
+            delta_timestamps=resolve_delta_timestamps(cfg.policy, meta),
+            image_transforms=image_transforms,
+            revision=dataset_cfg.revision,
+            video_backend=dataset_cfg.video_backend,
+            tolerance_s=cfg.tolerance_s,
+        )
+        for meta in metadata
+    ]
+    return LocalTrainingDataset(datasets)
+
+
+def make_dataset(cfg: TrainPipelineConfig) -> LeRobotDataset | StreamingLeRobotDataset | LocalTrainingDataset:
+    """Build the training dataset and configure its image transforms and action windows."""
     image_transforms = (
         ImageTransforms(cfg.dataset.image_transforms) if cfg.dataset.image_transforms.enable else None
     )
 
-    if isinstance(cfg.dataset.repo_id, str):
+    if cfg.dataset.roots is not None:
+        dataset = make_local_training_dataset(cfg, image_transforms)
+    elif isinstance(cfg.dataset.repo_id, str):
         ds_meta = LeRobotDatasetMetadata(
             cfg.dataset.repo_id, root=cfg.dataset.root, revision=cfg.dataset.revision
         )
@@ -113,17 +166,6 @@ def make_dataset(cfg: TrainPipelineConfig) -> LeRobotDataset | MultiLeRobotDatas
             )
     else:
         raise NotImplementedError("The MultiLeRobotDataset isn't supported for now.")
-        dataset = MultiLeRobotDataset(
-            cfg.dataset.repo_id,
-            # TODO(aliberts): add proper support for multi dataset
-            # delta_timestamps=delta_timestamps,
-            image_transforms=image_transforms,
-            video_backend=cfg.dataset.video_backend,
-        )
-        logging.info(
-            "Multiple datasets were provided. Applied the following index mapping to the provided datasets: "
-            f"{pformat(dataset.repo_id_to_index, indent=2)}"
-        )
 
     if cfg.dataset.use_imagenet_stats:
         for key in dataset.meta.camera_keys:

@@ -290,7 +290,9 @@ def train(
     if cfg.policy.type == "sarm":
         processor_kwargs["dataset_meta"] = dataset.meta
 
-    if cfg.policy.pretrained_path is not None:
+    rebuild_processors = cfg.rebuild_processors and not cfg.resume
+    processor_path = None if rebuild_processors else cfg.policy.pretrained_path
+    if processor_path is not None:
         processor_kwargs["preprocessor_overrides"] = {
             "device_processor": {"device": device.type},
             "normalizer_processor": {
@@ -312,10 +314,16 @@ def train(
 
     preprocessor, postprocessor = make_pre_post_processors(
         policy_cfg=cfg.policy,
-        pretrained_path=cfg.policy.pretrained_path,
+        pretrained_path=processor_path,
         **processor_kwargs,
         **postprocessor_kwargs,
     )
+    if rebuild_processors and cfg.rename_map:
+        from lerobot.processor.rename_processor import RenameObservationsProcessorStep
+
+        for processor_step in preprocessor.steps:
+            if isinstance(processor_step, RenameObservationsProcessorStep):
+                processor_step.rename_map = cfg.rename_map
 
     if is_main_process:
         logging.info("Creating optimizer and scheduler")

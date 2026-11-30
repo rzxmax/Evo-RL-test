@@ -351,6 +351,13 @@ def write_tasks(tasks: pandas.DataFrame, local_dir: Path) -> None:
 
 def load_tasks(local_dir: Path) -> pandas.DataFrame:
     tasks = pd.read_parquet(local_dir / DEFAULT_TASKS_PATH)
+    if "task" in tasks.columns and not all(isinstance(name, str) for name in tasks.index):
+        if not tasks["task"].map(lambda name: isinstance(name, str) and bool(name.strip())).all():
+            raise ValueError("The task column must contain non-empty task descriptions.")
+        tasks = tasks.sort_values("task_index")
+        if tasks["task_index"].tolist() != list(range(len(tasks))):
+            raise ValueError("Task indices must be unique and contiguous starting at zero.")
+        tasks = tasks.set_index("task", verify_integrity=True)
     return tasks
 
 

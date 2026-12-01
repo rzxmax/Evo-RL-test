@@ -1,0 +1,22 @@
+{
+  "dataset": {
+    "repo_id": "local/fold-cloth-1109-1110",
+    "roots": [
+      "/mnt/cunchu/zjk/data/lerobot/fold_cloth/1109",
+      "/mnt/cunchu/zjk/data/lerobot/fold_cloth/1110"
+    ],
+    "video_backend": "torchcodec"
+  },
+  "output_dir": "/mnt/cunchu/rzx/Evo-RL-test/checkpoints/pretrain/pi05_1109_1110_7epochs_8gpu",
+  "job_name": "pi05_1109_1110_7epochs_8gpu",
+  "rebuild_processors": true,
+  "batch_size": 8,
+  "num_workers": 4,
+  "steps": 32613,
+  "save_checkpoint": true,
+  "save_freq": 8000,
+  "log_freq": 200,
+  "wandb": {
+    "enable": false
+  }
+}

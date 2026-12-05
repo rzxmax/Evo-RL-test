@@ -5,6 +5,7 @@ import logging
 from pathlib import Path
 
 from openpi_client import msgpack_numpy
+from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed
 
 import numpy as np
@@ -88,7 +89,25 @@ class Cr1LeRobotPolicy:
         return {"actions": actions}
 
 
-class InterventionPolicyServer(WebsocketPolicyServer):
+class Cr1PolicyServer(WebsocketPolicyServer):
+    async def run(self):
+        async with serve(
+            self._handler,
+            self._host,
+            self._port,
+            compression=None,
+            max_size=None,
+            ping_interval=None,
+        ) as server:
+            print(
+                f"[CR1 READY] Listening on {self._host}:{self._port}. "
+                "Waiting for Orin inference requests.",
+                flush=True,
+            )
+            await server.serve_forever()
+
+
+class InterventionPolicyServer(Cr1PolicyServer):
     """Request-driven inference with explicit control for each connection."""
 
     async def _handler(self, websocket):
@@ -154,14 +173,26 @@ def main():
     policy = PI05Policy(config)
     load_model(policy, str(checkpoint / "model.safetensors"), strict=True)
     policy.eval()
+    preprocessor_overrides = {
+        "device_processor": {"device": args.device},
+        "pi05_prepare_state_tokenizer_processor_step": {
+            "max_state_dim": config.max_state_dim,
+        },
+    }
+    local_tokenizer = checkpoint.parent / "tokenizer"
+    if local_tokenizer.is_dir():
+        logging.info("Loading local CR1 tokenizer from %s", local_tokenizer)
+        preprocessor_overrides["tokenizer_processor"] = {
+            "tokenizer_name": str(local_tokenizer),
+        }
     preprocessor, postprocessor = make_pre_post_processors(
         config,
         pretrained_path=str(checkpoint),
-        preprocessor_overrides={"device_processor": {"device": args.device}},
+        preprocessor_overrides=preprocessor_overrides,
     )
     adapter = Cr1LeRobotPolicy(policy, preprocessor, postprocessor, args.default_prompt)
     logging.info("Serving CR1 PI0.5 on %s:%d from %s", args.host, args.port, checkpoint)
-    server_type = InterventionPolicyServer if args.intervention_session else WebsocketPolicyServer
+    server_type = InterventionPolicyServer if args.intervention_session else Cr1PolicyServer
     server_type(
         policy=adapter, host=args.host, port=args.port, metadata=adapter.metadata
     ).serve_forever()

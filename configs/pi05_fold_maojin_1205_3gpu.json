@@ -1,0 +1,21 @@
+{
+  "dataset": {
+    "repo_id": "local/fold-maojin-1205",
+    "roots": [
+      "/mnt/cunchu/rzx/data/fold_maojin_1205_training"
+    ],
+    "video_backend": "torchcodec"
+  },
+  "output_dir": "/mnt/cunchu/rzx/Evo-RL-test/checkpoints/pretrain/pi05_fold_maojin_1205_7epochs_3gpu",
+  "job_name": "pi05_fold_maojin_1205_7epochs_3gpu",
+  "rebuild_processors": true,
+  "batch_size": 8,
+  "num_workers": 4,
+  "steps": 27993,
+  "save_checkpoint": true,
+  "save_freq": 8000,
+  "log_freq": 200,
+  "wandb": {
+    "enable": false
+  }
+}
